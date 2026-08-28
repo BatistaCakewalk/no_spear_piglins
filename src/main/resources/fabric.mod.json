@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "no_spear_piglins",
+  "version": "${version}",
+  "name": "no_spear_piglins",
+  "description": "Piglins keeps friendly firing during ur time at mob farms? This server mod takes care of that! Removing all spears from naturally spawned piglins",
+  "authors": [],
+  "contact": {},
+  "license": "GPL-3.0",
+  "icon": "assets/no_spear_piglins/icon.png",
+  "environment": "server",
+  "entrypoints": {
+    "fabric-datagen": [
+      "dev.batista.no_spear_piglins.client.No_spear_piglinsDataGenerator"
+    ],
+    "main": [
+      "dev.batista.no_spear_piglins.No_spear_piglins"
+    ]
+  },
+  "mixins": [
+    "no_spear_piglins.mixins.json",
+    {
+      "config": "no_spear_piglins.client.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "fabric-api": "*",
+    "minecraft": "${minecraft_version}"
+  }
+}
