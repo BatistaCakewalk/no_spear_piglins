@@ -1,0 +1,116 @@
+name: Build
+
+# Branch layout (names are case-sensitive):
+#   master          -> dev builds; compile only
+#   versions/<mc>   -> stable release builds for that Minecraft version
+# Every versions/* branch publishes a stable GitHub release.
+# Other branches and pull requests compile only. Markdown-only pushes are ignored.
+
+on:
+  push:
+    branches:
+      - master
+      - 'versions/**'
+    paths-ignore:
+      - '**.md'
+      - '**.markdown'
+      - '**.mdx'
+      - '.github/workflows/build.yml'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to create releases
+
+# Newer pushes cancel older PR builds, but never cancel a branch build mid-release.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      # Release versions are <year>.<sequence>+<minecraft version>.
+      # The sequence advances across published releases and resets with the calendar year.
+      - name: Compute version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          MC=$(grep -E '^minecraft_version=' gradle.properties | cut -d= -f2 | tr -d '\r[:space:]')
+          NAME=$(grep -E '^archives_base_name=' gradle.properties | cut -d= -f2 | tr -d '\r[:space:]')
+          YEAR=$(date -u +%Y)
+
+          case "${GITHUB_REF_NAME}" in
+            versions/*) CHANNEL=stable ;;
+            *)          CHANNEL=dev ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then CHANNEL=dev; fi
+
+          if [ "${CHANNEL}" = "dev" ]; then
+            VERSION="${YEAR}.${GITHUB_RUN_NUMBER}-dev+${MC}"
+          else
+            # Count release tags across Minecraft branches so versions stay unique repo-wide.
+            LAST=$(gh release list --limit 1000 --json tagName --jq '.[].tagName' \
+              | sed -nE "s/^v${YEAR}\.([0-9]+)(-snapshot)?\+.*$/\\1/p" \
+              | sort -n | tail -1)
+            NEXT=$(( ${LAST:-0} + 1 ))
+            VERSION="${YEAR}.${NEXT}+${MC}"
+          fi
+
+          # Heads-up if the branch name and gradle.properties disagree (e.g. versions/26.3 still on 26.2).
+          if [ "${CHANNEL}" != "dev" ] && [ "${GITHUB_REF_NAME##*/}" != "${MC}" ]; then
+            echo "::warning::Branch '${GITHUB_REF_NAME}' builds Minecraft ${MC} (from gradle.properties). Check minecraft_version."
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "mc=${MC}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "Building ${VERSION} (${CHANNEL}) for Minecraft ${MC}"
+
+      - name: Build
+        run: |
+          chmod +x gradlew
+          ./gradlew build -Pmod_version="${{ steps.ver.outputs.version }}" --stacktrace
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.version }}
+          path: |
+            build/libs/${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.version }}.jar
+            build/libs/${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.version }}-sources.jar
+          if-no-files-found: error
+
+      # Only versions/* branches publish stable releases.
+      - name: Publish GitHub release
+        if: steps.ver.outputs.channel == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          NAME: ${{ steps.ver.outputs.name }}
+          MC: ${{ steps.ver.outputs.mc }}
+        run: |
+          TITLE="no_spear_piglins ${VERSION} (Minecraft ${MC})"
+          gh release create "$TAG" \
+            "build/libs/${NAME}-${VERSION}.jar" \
+            "build/libs/${NAME}-${VERSION}-sources.jar" \
+            --target "$GITHUB_SHA" \
+            --title "$TITLE" \
+            --generate-notes
